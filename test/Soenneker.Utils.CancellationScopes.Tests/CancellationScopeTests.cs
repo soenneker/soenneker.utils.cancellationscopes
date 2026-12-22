@@ -14,6 +14,57 @@ public sealed class CancellationScopeTests
     }
 
     [Test]
+    public async ValueTask Parent_callback_can_reset_its_own_linked_generation()
+    {
+        using var parent = new CancellationTokenSource();
+        await using var scope = new CancellationScope(parent.Token);
+        CancellationToken first = scope.CancellationToken;
+        using var registration = first.Register(() => scope.ResetCancellation().GetAwaiter().GetResult());
+        await parent.CancelAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Check(scope.CancellationToken != first && scope.CancellationToken.IsCancellationRequested, "Reset lost a cancelled parent");
+    }
+
+    [Test]
+    public async ValueTask Parent_observes_exceptions_from_linked_callbacks()
+    {
+        using var parent = new CancellationTokenSource();
+        await using var scope = new CancellationScope(parent.Token);
+        using var registration = scope.CancellationToken.Register(() => throw new InvalidOperationException("callback"));
+        try
+        {
+            parent.Cancel();
+            throw new InvalidOperationException("Parent did not observe the callback failure");
+        }
+        catch (AggregateException ex)
+        {
+            Check(ex.Flatten().InnerExceptions.Single() is InvalidOperationException, "Unexpected callback exception");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async ValueTask Reset_preserves_previous_token_identity_and_disposal_state(bool linked)
+    {
+        using var parent = new CancellationTokenSource();
+        var scope = new CancellationScope(linked ? parent.Token : default);
+        CancellationToken previous = scope.CancellationToken;
+        for (int i = 0; i < 32; i++)
+        {
+            await scope.ResetCancellation();
+            CancellationToken next = scope.CancellationToken;
+            Check(previous.IsCancellationRequested && previous != next, "Reset reused a retired source");
+            Check(!next.IsCancellationRequested, "New generation started canceled");
+            previous = next;
+        }
+
+        parent.Cancel();
+        Check(previous.IsCancellationRequested == linked, "Unexpected parent link");
+        await scope.DisposeAsync();
+        Check(previous.IsCancellationRequested && scope.CancellationToken == default, "Disposal did not retire the last token");
+    }
+
+    [Test]
     public async ValueTask Cancel_before_first_access_does_not_cancel_a_future_generation(CancellationToken cancellationToken)
     {
         await using var scope = new CancellationScope();

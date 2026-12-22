@@ -6,7 +6,7 @@ namespace Soenneker.Utils.CancellationScopes;
 
 public sealed class CancellationScope : ICancellationScope
 {
-    private static readonly CancellationGeneration _disposed = new(null);
+    private static readonly CancellationGeneration _disposed = new(disposed: true);
     private readonly CancellationToken _linkedToken;
     private CancellationGeneration? _current;
 
@@ -19,7 +19,7 @@ public sealed class CancellationScope : ICancellationScope
         _linkedToken = linkedToken;
     }
 
-    public CancellationToken CancellationToken => (Volatile.Read(ref _current) ?? Initialize()).Token;
+    public CancellationToken CancellationToken => (Volatile.Read(ref _current) ?? Initialize()).CachedToken;
 
     private CancellationGeneration Initialize()
     {
@@ -30,14 +30,14 @@ public sealed class CancellationScope : ICancellationScope
 
         // This candidate was never exposed. It only needs to release its parent
         // registration; no application can have registered on its token.
-        created.Source!.Dispose();
+        created.Dispose();
         return existing;
     }
 
     public void Cancel()
     {
-        CancellationTokenSource? source = Volatile.Read(ref _current)?.Source;
-        if (source is null || source.IsCancellationRequested)
+        CancellationGeneration? source = Volatile.Read(ref _current);
+        if (source is null || ReferenceEquals(source, _disposed) || source.IsCancellationRequested)
             return;
 
         try
@@ -62,12 +62,12 @@ public sealed class CancellationScope : ICancellationScope
         {
             CancellationGeneration? observed = Interlocked.CompareExchange(ref _current, created, previous);
             if (ReferenceEquals(observed, previous))
-                return previous is null ? ValueTask.CompletedTask : CancellationTeardown.Run(previous.Source!);
+                return previous is null ? ValueTask.CompletedTask : CancellationTeardown.Run(previous);
 
             previous = observed;
             if (ReferenceEquals(previous, _disposed))
             {
-                created.Source!.Dispose();
+                created.Dispose();
                 return ValueTask.CompletedTask;
             }
         }
@@ -76,10 +76,9 @@ public sealed class CancellationScope : ICancellationScope
     public ValueTask DisposeAsync()
     {
         CancellationGeneration? previous = Interlocked.Exchange(ref _current, _disposed);
-        return previous?.Source is { } source ? CancellationTeardown.Run(source) : ValueTask.CompletedTask;
+        return previous is null || ReferenceEquals(previous, _disposed) ? ValueTask.CompletedTask : CancellationTeardown.Run(previous);
     }
 
-    private CancellationGeneration CreateGeneration() => new(_linkedToken.CanBeCanceled
-        ? CancellationTokenSource.CreateLinkedTokenSource(_linkedToken)
-        : new CancellationTokenSource());
+    private CancellationGeneration CreateGeneration() =>
+        _linkedToken.CanBeCanceled ? new LinkedGeneration(_linkedToken) : new CancellationGeneration();
 }
