@@ -2,10 +2,11 @@ using System.Threading;
 
 namespace Soenneker.Utils.CancellationScopes;
 
-internal class CancellationGeneration : CancellationTokenSource
+internal sealed class CancellationGeneration(CancellationTokenSource? source)
 {
-    // Cache before publication so concurrent readers never query a disposed source.
-    internal readonly CancellationToken CachedToken;
+    internal readonly CancellationTokenSource? Source = source;
 
-    internal CancellationGeneration(bool disposed = false) => CachedToken = disposed ? CancellationToken.None : Token;
+    // Cache before publication: Source.Token can throw after concurrent disposal,
+    // but a previously obtained token remains readable.
+    internal readonly CancellationToken Token = source?.Token ?? CancellationToken.None;
 }
